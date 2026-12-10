@@ -1,0 +1,28 @@
+# Downloaded media
+*.mp4
+*.mkv
+*.webm
+*.m4v
+*.mov
+*.ts
+*.avi
+*.flac
+*.bin
+
+# Generated subtitles / intermediate files
+*.vtt
+*.srt
+*.concat.txt
+*.rawcapture
+*.seg*.mp4
+*.normalized.mp4
+*.embed.mp4
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS junk
+.DS_Store
