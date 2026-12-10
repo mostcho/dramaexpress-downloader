@@ -7,7 +7,7 @@ Two scripts:
 | Script | Purpose |
 |---|---|
 | `extract_video.py` | Download a single episode |
-| `download_series.py` | Batch-download a whole series (resume + optional merge) |
+| `download_series.py` | Batch-download a whole series (auto episode count, resume, merge) |
 
 ---
 
@@ -53,34 +53,33 @@ python3 extract_video.py "<episode-url>" -o my_episode.mp4      # explicit file 
 ## Whole series
 
 ```bash
-python3 download_series.py \
-  --url "https://dramaexpress.net/series/the-last-berserker" \
-  --episodes 55 \
-  --out the-last-berserker/
+python3 download_series.py --url "https://dramaexpress.net/series/tempest-the-last-mecha"
 ```
 
-Downloads `episode-1 … episode-N` into `--out`, keeping partial progress: episodes already present are skipped on re-runs.
+Just the series link is enough:
 
-### Merge into one file
+- The episode count is read from the series page (override with `--episodes N`).
+- Output goes to `./<series-name>/` (override with `--out DIR`).
+- Episodes already downloaded are skipped on re-runs.
+
+### Merge into one file (default)
+
+Merging is on by default: the episodes are concatenated losslessly (ffmpeg stream copy, subtitles preserved) into `<series-name>/<series-name>.mp4`, and the individual episode files are deleted afterwards, leaving only the merged video. If the merge fails, the episodes are kept.
+
+Use `--no-merge` to keep separate episode files:
 
 ```bash
-python3 download_series.py \
-  --url "https://dramaexpress.net/series/the-last-berserker" \
-  --episodes 55 \
-  --out the-last-berserker/ \
-  --merge
+python3 download_series.py --url "https://dramaexpress.net/series/NAME" --no-merge
 ```
-
-`--merge` concatenates all downloaded episodes losslessly (ffmpeg stream copy, subtitles preserved) into `<series-name>.mp4`, then deletes the individual episode files so only the merged video remains. If the merge fails, the episodes are kept.
 
 ### Options
 
 | Option | Default | Description |
 |---|---|---|
-| `--url` | required | Series root URL (no `/episode-N`) |
-| `--episodes` | required | Number of episodes to fetch |
-| `--out` | required | Output directory |
-| `--merge` | off | Concatenate episodes into `<series>.mp4` and remove the parts |
+| `--url` | required | Series URL (a trailing `/episode-N` is accepted) |
+| `--episodes` | auto-detected | Number of episodes to fetch |
+| `--out` | `./<series-name>` | Output directory |
+| `--merge` / `--no-merge` | merge on | Concatenate into `<series>.mp4` and remove the parts |
 | `--timeout` | `90` | Per-episode timeout in seconds |
 | `--headed` | off | Show the browser window |
 

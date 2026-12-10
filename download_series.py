@@ -4,13 +4,13 @@ extract_video.py (which does the actual browser/blob extraction).
 
 Usage:
     python download_series.py --url https://dramaexpress.net/series/NAME \
-        --episodes 5 --out ~/Videos/NAME [--merge] [--headed]
+        [--episodes N] [--out DIR] [--no-merge] [--headed]
 
 Builds <url>/episode-1 .. <url>/episode-N, downloads each into --out as
-episode-N.mp4, keeps going if an episode fails, prints a summary, and (with
---merge) concatenates all downloaded episodes into <series-name>.mp4 using
-ffmpeg stream copy (no re-encode) and then deletes the per-episode files,
-leaving only the merged video.
+episode-N.mp4, keeps going if an episode fails, prints a summary, and
+concatenates all downloaded episodes into <series-name>.mp4 using ffmpeg
+stream copy (no re-encode), then removes the episode files. Episode count
+and output directory are auto-detected by default.
 """
 
 import argparse
@@ -70,6 +70,43 @@ def series_name(url: str) -> str:
     return slug or "merged"
 
 
+def detect_episode_count(series_url: str) -> int | None:
+    """Open the series page and read how many episodes it has."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as e:  # noqa: BLE001
+        print(f"[!] cannot detect episode count: {e}", file=sys.stderr)
+        return None
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome", headless=True)
+            try:
+                ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+                page = ctx.new_page()
+                page.goto(series_url, wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(4000)
+                title = page.title()
+                m = re.search(r"(\d+)\s*Episodes", title)
+                if m:
+                    return int(m.group(1))
+                body = page.inner_text("body")
+                m = re.search(r"(\d+)\s*Episodes", body)
+                if m:
+                    return int(m.group(1))
+                hrefs = page.eval_on_selector_all(
+                    "a[href*='/episode-']",
+                    "els => els.map(e => e.getAttribute('href') || '')",
+                )
+                nums = [int(mm.group(1)) for h in hrefs
+                        for mm in [re.search(r"/episode-(\d+)", h)] if mm]
+                return max(nums) if nums else None
+            finally:
+                browser.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[!] episode count detection failed: {e}", file=sys.stderr)
+        return None
+
+
 def merge_episodes(files: list[Path], out_path: Path) -> tuple[bool, str]:
     """Concatenate episodes losslessly with ffmpeg's concat demuxer."""
     try:
@@ -104,44 +141,59 @@ def merge_episodes(files: list[Path], out_path: Path) -> tuple[bool, str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Download N episodes of a series (wraps extract_video.py)")
+        description="Download a whole series (wraps extract_video.py)")
     ap.add_argument("--url", required=True,
-                    help="series root URL, without /episode-N "
-                         "(e.g. https://dramaexpress.net/series/NAME)")
-    ap.add_argument("--episodes", type=int, required=True,
-                    help="number of episodes to download (episode-1 .. episode-N)")
-    ap.add_argument("--out", required=True, help="output directory (created if missing)")
-    ap.add_argument("--merge", action="store_true",
-                    help="concatenate downloaded episodes into <series>.mp4, "
-                         "then delete the episode files (ffmpeg stream copy)")
+                    help="series URL (optionally including /episode-N); "
+                         "e.g. https://dramaexpress.net/series/NAME")
+    ap.add_argument("--episodes", type=int, default=None,
+                    help="number of episodes (default: auto-detect from the series page)")
+    ap.add_argument("--out", default=None,
+                    help="output directory (default: ./<series-name>)")
+    ap.add_argument("--merge", dest="merge", action="store_true", default=True,
+                    help="concatenate episodes into <series>.mp4 and delete the "
+                         "parts (default behaviour)")
+    ap.add_argument("--no-merge", dest="merge", action="store_false",
+                    help="keep individual episode files, skip the merge")
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                     help=f"per-episode timeout in seconds (default {DEFAULT_TIMEOUT})")
     ap.add_argument("--headed", action="store_true",
                     help="show browser windows (fallback if headless fails)")
     args = ap.parse_args()
 
-    if args.episodes < 1:
-        ap.error("--episodes must be >= 1")
-
     base = args.url.rstrip("/")
-    out_dir = Path(args.out).expanduser()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if re.search(r"/episode-\d+$", base):
+        base = base.rsplit("/", 1)[0]
+    out_dir = (Path(args.out).expanduser() if args.out
+               else Path(series_name(base)))
     downloader = Path(__file__).resolve().parent / "extract_video.py"
     if not downloader.exists():
         print(f"error: extract_video.py not found next to this script "
               f"({downloader})", file=sys.stderr)
         return 2
 
+    episodes = args.episodes
+    if episodes is None:
+        print(f"[*] detecting episode count for {base} ...")
+        episodes = detect_episode_count(base)
+        if not episodes:
+            print("error: could not detect the episode count; "
+                  "pass --episodes N explicitly", file=sys.stderr)
+            return 2
+    if episodes < 1:
+        ap.error("--episodes must be >= 1")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
     print(f"[*] series: {base}")
-    print(f"[*] episodes: {args.episodes} -> {out_dir}")
+    print(f"[*] episodes: {episodes} -> {out_dir}"
+          f" (merge: {'yes' if args.merge else 'no'})")
 
     ok_eps: list[int] = []
     fail_eps: list[tuple[int, str]] = []
     t_start = time.time()
 
-    for n in range(1, args.episodes + 1):
+    for n in range(1, episodes + 1):
         ep_url = f"{base}/episode-{n}"
-        print(f"\n[{n}/{args.episodes}] {ep_url}", flush=True)
+        print(f"\n[{n}/{episodes}] {ep_url}", flush=True)
 
         # Skip if a file for this episode already exists (resume support).
         existing = episode_file(out_dir, n)
@@ -163,7 +215,7 @@ def main() -> int:
 
     # Summary
     total = time.time() - t_start
-    print(f"\n[*] done in {total:.0f}s: {len(ok_eps)}/{args.episodes} succeeded")
+    print(f"\n[*] done in {total:.0f}s: {len(ok_eps)}/{episodes} succeeded")
     if fail_eps:
         print("[*] failed episodes:", file=sys.stderr)
         for n, why in fail_eps:
